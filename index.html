@@ -282,9 +282,10 @@ async function staff() {
   setHeader(`${S.me} さん`, '名前を変える', () => { ls.del('shift-me'); S.me = ''; home(); });
   const d = S.data;
   if (d.status === '確定' && S.staffTab === 'wish') S.staffTab = 'mine';
+  // 全体の表はアルバイトに見せない（2026-12-07 店長の要望）
   const tabs = d.status === '確定'
-    ? [['mine', '自分のシフト'], ['all', '全体の表']]
-    : [['wish', '入れる日を出す'], ['all', '全体の表']];
+    ? [['mine', '自分のシフト']]
+    : [['wish', '入れる日を出す']];
   if (!tabs.some(t => t[0] === S.staffTab)) S.staffTab = tabs[0][0];
   app.innerHTML = `${monthTabs()}
     <div class="card"><h2>${ymLabel(S.month)} <span class="status ${esc(d.status)}">${esc(d.status)}</span></h2>
@@ -299,8 +300,7 @@ async function staff() {
   const body = document.getElementById('body');
   document.querySelector('.bar')?.remove();
   if (S.staffTab === 'wish') wishForm(body);
-  else if (S.staffTab === 'mine') body.innerHTML = myShiftHtml();
-  else body.innerHTML = `<div class="card print-area">${monthGridHtml(S.me)}<p class="noprint"><button class="btn light" onclick="doPrint()">印刷する</button></p></div>`;
+  else body.innerHTML = myShiftHtml();
 }
 
 function wantedHtml() {
