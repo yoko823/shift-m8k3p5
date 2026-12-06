@@ -408,6 +408,8 @@ function wishForm(body) {
         ${(v.昼 || v.夜) ? `<div></div><input class="memo" data-memo="${day.key}" placeholder="メモ（例：15時まで）" value="${esc(v.memo || '')}" maxlength="40">` : ''}
       </div>`;
     }).join('')}</div>`;
+  // 描き直すたびに古い「送る」の帯を消す（重なると、見えているボタンが反応しなかった）
+  document.querySelectorAll('.bar').forEach(b => b.remove());
   const bar = document.createElement('div'); bar.className = 'bar';
   const count = () => Object.values(W).reduce((n, v) => n + (v.昼 ? 1 : 0) + (v.夜 ? 1 : 0), 0);
   bar.innerHTML = `<div class="info" id="info"></div><button class="btn" id="send">送る</button>`;
