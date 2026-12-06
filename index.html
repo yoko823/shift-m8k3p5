@@ -156,51 +156,78 @@ const ls = {
 };
 
 // ===== データの読み書き =====
+// 2026-12-07〜 すべて POST。スタッフは 社員番号＋4桁 で、本人の分だけ受け取る。全体は店長の暗証番号のときだけ。
+const STAFF_OPS = ['month', 'login', 'saveWishes', 'apply'];
 async function call(method, body, month) {
-  if (!API) return mock(method, body, month);
-  const url = method === 'GET' ? `${API}?action=month&store=${encodeURIComponent(STORE)}&month=${month}` : API;
-  const res = await fetch(url, method === 'GET' ? {} : { method: 'POST', body: JSON.stringify(body) });
+  if (method === 'GET') body = S.view === 'manager' && S.pin
+    ? { op: 'monthAll', store: STORE, month, pin: S.pin }
+    : { op: 'month', store: STORE, month };
+  if (STAFF_OPS.includes(body.op)) body = { ...body, no: S.no, staffPin: S.spin };
+  if (!API) return mock(body);
+  const res = await fetch(API, { method: 'POST', body: JSON.stringify(body) });
   const data = await res.json();
   if (data.error) throw new Error(data.error);
   return data;
 }
 
-// お試しモード：Code.gs と同じ動きを localStorage で
-function mock(method, body, month) {
+// スタッフに返す形（Code.gs の staffView_ と同じ）
+function staffViewOf(d, me) {
+  return {
+    store: d.store, month: d.month, status: d.status, closed: d.closed, me: me.name, no: me.no,
+    staff: [{ name: me.name }],
+    wishes: d.wishes.filter(w => w.name === me.name),
+    shifts: d.status === '確定'
+      ? d.shifts.filter(s => s.name === me.name || (s.wanted && !s.name))
+          .map(s => s.name === me.name ? s : { date: s.date, part: s.part, slot: s.slot, name: '', post: s.post, time: s.time, wanted: true })
+      : [],
+    applies: d.applies.filter(a => a.name === me.name),
+  };
+}
+
+// お試しモード：Code.gs と同じ動きを localStorage で（番号は 1〜、店長は 0000）
+function mock(b) {
   const key = 'shift-mock';
   let db = JSON.parse(ls.get(key) || 'null');
   if (!db) {
     db = { staff: ['あき','あやこ','ほのか','かのん','きほ','うー','りこ','あやね','りか','ゆうすけ','まる','うたこ','キン','のぶ','りん','あおい','ファン','みなみ','こはる','ちん','グルン'].map(name => ({ name })),
       wishes: [], shifts: [], applies: [], months: {}, pin: '0000' };
   }
-  if (method === 'POST') {
-    month = body.month;
-    const b = body;
-    if (b.op === 'saveWishes') {
-      db.wishes = db.wishes.filter(w => !(w.month === b.month && w.name === b.name));
-      b.items.forEach(i => db.wishes.push({ month: b.month, name: b.name, date: i.date, part: i.part, memo: i.memo || '' }));
-    } else if (b.op === 'apply') {
-      db.applies = db.applies.filter(a => !(a.date === b.date && a.part === b.part && a.slot === b.slot && a.name === b.name));
-      if (!b.cancel) db.applies.push({ date: b.date, part: b.part, slot: b.slot, name: b.name, at: '' });
-    } else if (b.op === 'checkPin' || b.op === 'saveShift') {
-      if (String(b.pin) !== db.pin) throw new Error('暗証番号が違います');
-      if (b.op === 'saveShift') {
-        db.shifts = db.shifts.filter(s => s.date.slice(0, 7) !== b.month).concat(b.shifts.filter(s => s.name || s.wanted));
-        db.months[b.month] = { status: b.status, closed: b.closed };
-        const filled = new Set(b.shifts.filter(s => s.name).map(s => s.date + s.part + s.slot));
-        db.applies = db.applies.filter(a => !filled.has(a.date + a.part + a.slot));
-      }
-    }
-    ls.set(key, JSON.stringify(db));
+  db.staff.forEach((s, i) => { if (!s.no) s.no = String(i + 1); if (s.pin == null) s.pin = ''; });
+  const month = b.month;
+  let me = null;
+  if (STAFF_OPS.includes(b.op)) {
+    const s = db.staff.find(x => x.no === String(b.no || '').trim());
+    if (!s) throw new Error('この番号は登録がありません。店長に確認してください');
+    if (!/^\d{4}$/.test(b.staffPin || '')) throw new Error('暗証番号は4桁の数字です');
+    if (!s.pin) { if (b.op !== 'login') throw new Error('もう一度ログインしてください'); s.pin = b.staffPin; me = { ...s, created: true }; }
+    else if (s.pin !== b.staffPin) throw new Error('暗証番号がちがいます');
+    else me = s;
+  } else if (String(b.pin) !== db.pin) throw new Error('暗証番号が違います');
+  if (b.op === 'saveWishes') {
+    db.wishes = db.wishes.filter(w => !(w.month === b.month && w.name === me.name));
+    b.items.forEach(i => db.wishes.push({ month: b.month, name: me.name, date: i.date, part: i.part, memo: i.memo || '' }));
+  } else if (b.op === 'apply') {
+    db.applies = db.applies.filter(a => !(a.date === b.date && a.part === b.part && a.slot === b.slot && a.name === me.name));
+    if (!b.cancel) db.applies.push({ date: b.date, part: b.part, slot: b.slot, name: me.name, at: '' });
+  } else if (b.op === 'saveShift') {
+    db.shifts = db.shifts.filter(s => s.date.slice(0, 7) !== b.month).concat(b.shifts.filter(s => s.name || s.wanted));
+    db.months[b.month] = { status: b.status, closed: b.closed };
+    const filled = new Set(b.shifts.filter(s => s.name).map(s => s.date + s.part + s.slot));
+    db.applies = db.applies.filter(a => !filled.has(a.date + a.part + a.slot));
+  } else if (b.op === 'resetStaffPin') {
+    const s = db.staff.find(x => x.name === b.name); if (s) s.pin = '';
   }
+  ls.set(key, JSON.stringify(db));
   const m = db.months[month] || { status: '受付中', closed: [] };
-  return JSON.parse(JSON.stringify({
-    store: STORE, month, staff: db.staff,
+  const full = {
+    store: STORE, month, staff: db.staff.map(s => ({ name: s.name, hasPin: !!s.pin })),
     wishes: db.wishes.filter(w => w.month === month),
     shifts: db.shifts.filter(s => s.date.slice(0, 7) === month),
     applies: db.applies.filter(a => a.date.slice(0, 7) === month),
     status: m.status, closed: m.closed,
-  }));
+  };
+  const out = me ? { ...staffViewOf(full, me), created: !!me.created } : full;
+  return JSON.parse(JSON.stringify(out));
 }
 
 // ===== 日付 =====
@@ -223,9 +250,13 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 
 // ===== 画面の状態 =====
 const S = {
-  view: 'home', me: ls.get('shift-me') || '', month: monthAdd(thisMonth(), 1), staffTab: 'wish',
-  data: null, wishDraft: null, edit: null, dirty: false, pin: '',
+  view: 'home', me: '', month: monthAdd(thisMonth(), 1), staffTab: 'wish',
+  data: null, wishDraft: null, edit: null, dirty: false, pin: '', no: '', spin: '',
 };
+// スタッフのログイン（社員番号＋4桁）はこのスマホに覚えておく
+try { const L = JSON.parse(ls.get('shift-login') || 'null'); if (L) { S.no = L.no; S.spin = L.pin; } } catch (e) {}
+ls.del('shift-me'); // 名前を選ぶ形だったころの記録
+function logout() { ls.del('shift-login'); S.no = ''; S.spin = ''; S.me = ''; S.data = null; S.wishDraft = null; home(); }
 try { S.pin = sessionStorage.getItem('shift-pin') || ''; } catch (e) {}
 const keepPin = v => { try { v ? sessionStorage.setItem('shift-pin', v) : sessionStorage.removeItem('shift-pin'); } catch (e) {} };
 const app = document.getElementById('app');
@@ -239,8 +270,14 @@ function busy(msg) { app.innerHTML = `<div class="card sub">${esc(msg || '読み
 
 async function load() {
   busy();
-  try { S.data = await call('GET', null, S.month); }
-  catch (e) { app.innerHTML = `<div class="card err">読み込めませんでした：${esc(e.message)}</div>`; return false; }
+  try { S.data = await call('GET', null, S.month); if (S.data.me) S.me = S.data.me; }
+  catch (e) {
+    // ログインが通らなくなった（暗証番号を店長が消した、など）ときは、ログインからやり直す
+    if (S.view !== 'manager' && /暗証番号|登録がありません|ログイン|10分/.test(e.message)) {
+      ls.del('shift-login'); S.no = ''; S.spin = ''; S.data = null; loginForm(e.message); return false;
+    }
+    app.innerHTML = `<div class="card err">読み込めませんでした：${esc(e.message)}</div>`; return false;
+  }
   return true;
 }
 
@@ -264,22 +301,45 @@ function bindMonthTabs(after) {
 async function home() {
   S.view = 'home';
   setHeader(`クアトロ シフト ${STORE}`);
-  if (!S.data && !(await load())) return;
-  if (S.me && S.data.staff.some(s => s.name === S.me)) return staff();
+  if (S.no && S.spin) {
+    if ((!S.data || !S.data.me) && !(await load())) return;
+    return staff();
+  }
+  loginForm('');
+}
+
+function loginForm(msg) {
+  S.view = 'home';
+  setHeader(`クアトロ シフト ${STORE}`);
   app.innerHTML = `
-    ${API ? '' : '<div class="card sub">お試しモードです。入力はこの端末の中だけに保存されます。</div>'}
-    <div class="card"><h2>あなたの名前を選んでください</h2>
-      <div class="names">${S.data.staff.map(s => `<button data-n="${esc(s.name)}">${esc(s.name)}</button>`).join('')}</div>
-      <p class="sub">次からは選ばずに開けます。</p></div>
+    ${API ? '' : '<div class="card sub">お試しモードです。入力はこの端末の中だけに保存されます。（番号は1〜21、店長は0000）</div>'}
+    <div class="card"><h2>ログイン</h2>
+      <p style="margin:8px 0 4px">社員番号</p><input class="pin" id="lno" inputmode="numeric" maxlength="5" autocomplete="off">
+      <p style="margin:12px 0 4px">暗証番号（4桁）</p><input class="pin" id="lpin" type="password" inputmode="numeric" maxlength="4" autocomplete="off">
+      <p><button class="btn" id="lok">開く</button></p><p class="err" id="lerr">${esc(msg || '')}</p>
+      <p class="sub">はじめての人は、ここで入れた4桁があなたの暗証番号になります。忘れたときは店長に言ってください。<br>次からは入れずに開けます。</p></div>
     <div class="card"><button class="btn light" id="mgr">店長の画面</button></div>`;
-  app.querySelectorAll('[data-n]').forEach(b => b.onclick = () => { S.me = b.dataset.n; ls.set('shift-me', S.me); staff(); });
+  document.getElementById('lok').onclick = async () => {
+    const no = document.getElementById('lno').value.trim(), pin = document.getElementById('lpin').value.trim();
+    const err = document.getElementById('lerr');
+    if (!/^\d{1,5}$/.test(no)) { err.textContent = '社員番号を入れてください'; return; }
+    if (!/^\d{4}$/.test(pin)) { err.textContent = '暗証番号は4桁の数字です'; return; }
+    S.no = no; S.spin = pin;
+    try {
+      const d = await call('POST', { op: 'login', store: STORE, month: S.month });
+      ls.set('shift-login', JSON.stringify({ no, pin }));
+      S.data = d; S.me = d.me; S.wishDraft = null;
+      if (d.created) toast('暗証番号を登録しました。忘れないようにしてください');
+      staff();
+    } catch (e) { S.no = ''; S.spin = ''; err.textContent = e.message; }
+  };
   document.getElementById('mgr').onclick = manager;
 }
 
 // ===== スタッフの画面 =====
 async function staff() {
   S.view = 'staff';
-  setHeader(`${S.me} さん`, '名前を変える', () => { ls.del('shift-me'); S.me = ''; home(); });
+  setHeader(`${S.me} さん`, 'ログアウト', () => { if (confirm('ログアウトしますか？（次は社員番号と暗証番号を入れて開きます）')) logout(); });
   const d = S.data;
   if (d.status === '確定' && S.staffTab === 'wish') S.staffTab = 'mine';
   // 全体の表はアルバイトに見せない（2026-12-07 店長の要望）
@@ -424,7 +484,7 @@ async function manager() {
   document.querySelector('.bar')?.remove();
   setHeader(`店長 ${STORE}`, 'もどる', () => {
     if (S.dirty && !confirm('保存していない変更があります。もどりますか？')) return;
-    S.dirty = false; S.edit = null; home();
+    S.dirty = false; S.edit = null; S.data = null; home();
   });
   if (!S.pin) {
     app.innerHTML = `<div class="card"><h2>店長の暗証番号</h2>
@@ -432,10 +492,15 @@ async function manager() {
       <button class="btn" id="ok">開く</button><p class="err" id="perr"></p></div>`;
     document.getElementById('ok').onclick = async () => {
       const pin = document.getElementById('pin').value;
-      try { await call('POST', { op: 'checkPin', store: STORE, month: S.month, pin }); S.pin = pin; keepPin(pin); manager(); }
+      try { S.data = await call('POST', { op: 'checkPin', store: STORE, month: S.month, pin }); S.pin = pin; keepPin(pin); S.edit = null; manager(); }
       catch (e) { document.getElementById('perr').textContent = e.message; }
     };
     return;
+  }
+  // スタッフ用（本人の分だけ）のデータしか持っていなければ、全体を読み直す
+  if (!S.data || S.data.me !== undefined) {
+    if (!(await load())) { if (/暗証番号/.test(app.textContent)) { S.pin = ''; keepPin(''); } return; }
+    S.edit = null;
   }
   if (!S.edit || S.edit.month !== S.month) startEdit();
   renderManager();
@@ -483,13 +548,21 @@ function renderManager() {
     S.data = saved;
   } else if (E.tab === 'sum') {
     const shifts = flatten();
-    body.innerHTML = `<div class="card"><table class="sum"><tr><th>名前</th><th>希望コマ</th><th>入れたコマ</th><th>希望が通らなかった日</th></tr>
+    body.innerHTML = `<div class="card"><table class="sum"><tr><th>名前</th><th>希望コマ</th><th>入れたコマ</th><th>希望が通らなかった日</th><th>暗証番号</th></tr>
       ${d.staff.map(s => {
         const w = d.wishes.filter(x => x.name === s.name);
         const a = shifts.filter(x => x.name === s.name);
         const miss = w.filter(x => !a.some(y => y.date === x.date && y.part === x.part));
-        return `<tr><td>${esc(s.name)}</td><td>${w.length}</td><td>${a.length}</td><td class="sub">${miss.map(x => dLabel(x.date).replace(/\(.\)/, '') + x.part).join(' ')}</td></tr>`;
-      }).join('')}</table></div>`;
+        return `<tr><td>${esc(s.name)}</td><td>${w.length}</td><td>${a.length}</td><td class="sub">${miss.map(x => dLabel(x.date).replace(/\(.\)/, '') + x.part).join(' ')}</td>
+          <td>${s.hasPin ? `<button class="btn small light" data-rp="${esc(s.name)}">消す</button>` : '<span class="sub">まだ</span>'}</td></tr>`;
+      }).join('')}</table>
+      <p class="sub">暗証番号を忘れた人は「消す」を押してください。次に開いたとき、新しい4桁を決め直せます。</p></div>`;
+    body.querySelectorAll('[data-rp]').forEach(b => b.onclick = async () => {
+      const name = b.dataset.rp;
+      if (!confirm(`${name} さんの暗証番号を消しますか？`)) return;
+      try { S.data = await call('POST', { op: 'resetStaffPin', store: STORE, month: S.month, pin: S.pin, name }); toast('消しました。本人が次に開くと決め直せます'); renderManager(); }
+      catch (e) { alert(e.message); }
+    });
   } else {
     body.innerHTML = `<p class="legend">名前の上の緑の札＝その日に入れると言っている人（タップで追加）。赤い札＝募集に「入れます」と言った人。<br>
       名前を「募集」にすると、確定後にスタッフの画面へ「誰か入れる人いませんか」と出ます。</p>
